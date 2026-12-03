@@ -11,7 +11,9 @@ Python com interface CustomTkinter e **Clean Architecture (Ports & Adapters)**.
 - **21 otimizações reais** (registro, serviços, planos de energia e limpeza de disco) em 5 categorias.
 - **Reversão fiel**: o estado original de cada valor é salvo antes de aplicar e restaurado ao reverter.
 - **Aplicação atômica**: se uma etapa falha, as anteriores do mesmo tweak são desfeitas.
-- **Ponto de restauração** automático antes de lotes e **presets** com aplicação/reversão em um clique.
+- **Ponto de restauração** antes de lotes, com verificação real de criação: se o Windows não criar o ponto (ex.: limite de um a cada 24h), nada é aplicado sem a sua confirmação.
+- **Limpeza de disco blindada**: só esvazia pastas de cache conhecidas e recusa destinos que sejam ou contenham pastas do usuário/sistema, links ou junções (protege contra `%TEMP%` mal configurado).
+- **Presets** com aplicação/reversão em um clique.
 - Detecção do estado real, busca, filtro por categoria, progresso com cancelamento e relatório de resultados.
 - Aviso de reinício pendente (com cancelamento), banner de administrador e exportação de relatório `.txt`.
 - Tweaks incompatíveis com a versão do Windows ficam marcados como *Indisponível*.

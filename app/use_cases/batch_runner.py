@@ -13,6 +13,7 @@ ProgressCallback = Callable[[int, int, str], None]
 CancelCheck = Callable[[], bool]
 
 RESTORE_POINT_DESCRIPTION = "CaniTweaks - antes de aplicar otimizações"
+RESTORE_POINT_WAIVED = "você optou por continuar sem um ponto de restauração."
 
 
 class BatchRunner:
@@ -27,12 +28,24 @@ class BatchRunner:
         tweaks: Iterable[Tweak],
         progress: Optional[ProgressCallback] = None,
         should_cancel: Optional[CancelCheck] = None,
+        allow_without_restore_point: bool = False,
     ) -> BatchReport:
-        """Aplica os tweaks. Cria um ponto de restauração antes se houver ajustes reversíveis."""
+        """Aplica os tweaks, criando antes um ponto de restauração se houver ajustes reversíveis.
+
+        Se o ponto não for criado, nada é aplicado e o relatório volta com
+        `needs_restore_point_consent=True`. Para seguir mesmo assim, chame de novo com
+        `allow_without_restore_point=True` (somente após o usuário confirmar).
+        """
         tweaks = list(tweaks)
         report = BatchReport()
         if any(tweak.is_reversible for tweak in tweaks):
-            report.restore_point = self._restore.create_restore_point(RESTORE_POINT_DESCRIPTION)
+            if allow_without_restore_point:
+                report.restore_point = Result.failure(RESTORE_POINT_WAIVED)
+            else:
+                report.restore_point = self._restore.create_restore_point(RESTORE_POINT_DESCRIPTION)
+                if not report.restore_point.ok:
+                    report.needs_restore_point_consent = True
+                    return report
         self._run(tweaks, report, progress, should_cancel, self._apply_one)
         return report
 

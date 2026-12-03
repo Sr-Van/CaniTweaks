@@ -1,4 +1,5 @@
 """Janela principal: barra lateral, avisos globais e troca de abas."""
+import logging
 from pathlib import Path
 from typing import List
 
@@ -8,7 +9,7 @@ from PIL import Image
 from app import __version__
 from app.ui import theme
 from app.ui.fonts import apply_default_font, load_bundled_fonts
-from app.ui.components.dialogs import RestartDialog
+from app.ui.components.dialogs import InfoDialog, RestartDialog
 from app.ui.task_runner import UiTaskRunner
 from app.ui.views.presets_view import PresetsView
 from app.ui.views.tweaks_view import TweaksView
@@ -20,6 +21,12 @@ from app.use_cases.tweak_manager import TweakManager
 _TAB_TWEAKS = "tweaks"
 _TAB_PRESETS = "presets"
 _ASSETS = Path(__file__).resolve().parent.parent / "assets"
+_BUSY_CLOSE_MESSAGE = (
+    "Aguarde a operação terminar (ou use Cancelar no painel de progresso) antes de fechar. "
+    "Interromper agora pode deixar uma otimização aplicada pela metade."
+)
+
+logger = logging.getLogger(__name__)
 
 
 class AppWindow(ctk.CTk):
@@ -50,6 +57,7 @@ class AppWindow(ctk.CTk):
         self.grid_rowconfigure(0, weight=1)
 
         self._tasks = UiTaskRunner(self)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._build_sidebar()
         self._build_content(tweak_manager, presets_manager, batch_runner)
         self._select_tab(_TAB_TWEAKS)
@@ -186,5 +194,28 @@ class AppWindow(ctk.CTk):
         )
 
     def _elevate(self) -> None:
+        if self._warn_if_busy():
+            return
         if self._system.relaunch_as_admin():
             self.destroy()
+
+    # --- Encerramento -----------------------------------------------------------------------
+
+    def _on_close(self) -> None:
+        """Impede fechar a janela no meio de uma alteração do sistema (o trabalho seria interrompido)."""
+        if not self._warn_if_busy():
+            self.destroy()
+
+    def _warn_if_busy(self) -> bool:
+        if not self._tasks.is_busy:
+            return False
+        InfoDialog(self, "Operação em andamento", _BUSY_CLOSE_MESSAGE)
+        return True
+
+    def report_callback_exception(self, exc_type, exc_value, exc_traceback) -> None:
+        """Erros em callbacks do Tk: registra no log e avisa o usuário em vez de sumir no stderr."""
+        logger.error("Erro não tratado na interface", exc_info=(exc_type, exc_value, exc_traceback))
+        try:
+            InfoDialog(self, "Erro inesperado", f"{exc_value}\n\nDetalhes foram gravados no log.")
+        except Exception:  # noqa: BLE001 - o próprio aviso não pode derrubar a interface
+            logger.exception("Falha ao exibir o aviso de erro")

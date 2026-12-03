@@ -87,8 +87,9 @@ class PresetsView(ctk.CTkFrame):
     def _confirm_apply(self, preset_id: str) -> None:
         card = self._cards[preset_id]
         message = (
-            f"O preset \"{card.preset.name}\" será aplicado. Um ponto de restauração do Windows "
-            "será criado antes e você poderá reverter o preset a qualquer momento."
+            f"O preset \"{card.preset.name}\" será aplicado. Antes, o app cria um ponto de restauração "
+            "do Windows; se não conseguir, você decide se continua. O preset pode ser revertido a "
+            "qualquer momento."
         )
         ConfirmDialog(self, "Aplicar preset", message, self._tweak_names(preset_id), "Aplicar",
                       lambda: self._start(preset_id, apply=True))
@@ -103,7 +104,12 @@ class PresetsView(ctk.CTkFrame):
         return [tweak.name for tweak in self._presets.get_preset_tweaks(preset_id)]
 
     def _start(self, preset_id: str, apply: bool) -> None:
-        run = self._presets.apply_preset if apply else self._presets.revert_preset
+        if apply:
+            def job(progress, cancel, allow_without_restore_point):
+                return self._presets.apply_preset(preset_id, progress, cancel, allow_without_restore_point)
+        else:
+            def job(progress, cancel, _allow_without_restore_point):
+                return self._presets.revert_preset(preset_id, progress, cancel)
         intro = "Criando ponto de restauração (pode levar alguns segundos)..." if apply else "Iniciando..."
         title = "Resultado do preset" if apply else "Resultado da reversão do preset"
-        self._flow.start(lambda progress, cancel: run(preset_id, progress, cancel), title, intro)
+        self._flow.start(job, title, intro)

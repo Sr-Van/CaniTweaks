@@ -102,10 +102,29 @@ class TestBatchRunner(UseCaseTestCase):
         self.assertEqual([o.tweak.id for o in report.skipped], ["b"])
         self.assertEqual(len(report.outcomes), 2)  # A ação "clean" nem entra no lote.
 
-    def test_failure_of_restore_point_does_not_block_batch(self):
+    def test_failure_of_restore_point_stops_batch_and_asks_for_consent(self):
         runner = BatchRunner(self.manager, RecordingRestorePort(Result.failure("sem proteção do sistema")))
         report = runner.apply_batch(self.tweaks[:1])
+
+        self.assertTrue(report.needs_restore_point_consent)
         self.assertFalse(report.restore_point.ok)
+        self.assertEqual(report.outcomes, [])
+        self.assertEqual(self.port.calls, [])  # Nada foi aplicado.
+
+    def test_batch_runs_without_restore_point_after_consent(self):
+        restore = RecordingRestorePort(Result.failure("sem proteção do sistema"))
+        runner = BatchRunner(self.manager, restore)
+        report = runner.apply_batch(self.tweaks[:1], allow_without_restore_point=True)
+
+        self.assertFalse(report.needs_restore_point_consent)
+        self.assertEqual(restore.descriptions, [])  # Não tenta de novo.
+        self.assertFalse(report.restore_point.ok)  # O relatório registra que seguiu sem ponto.
+        self.assertEqual(len(report.done), 1)
+
+    def test_actions_only_batch_never_needs_restore_point_consent(self):
+        runner = BatchRunner(self.manager, RecordingRestorePort(Result.failure("x")))
+        report = runner.apply_batch([self.tweaks[2]])
+        self.assertFalse(report.needs_restore_point_consent)
         self.assertEqual(len(report.done), 1)
 
 
@@ -118,6 +137,15 @@ class TestPresetsManager(UseCaseTestCase):
     def test_unknown_preset_raises(self):
         with self.assertRaises(PresetNotFoundError):
             self.presets.apply_preset("nope")
+
+    def test_apply_preset_forwards_restore_point_consent(self):
+        presets = PresetsManager(
+            [Preset("p", "Preset", "desc", ("a",))],
+            self.manager,
+            BatchRunner(self.manager, RecordingRestorePort(Result.failure("x"))),
+        )
+        self.assertTrue(presets.apply_preset("p").needs_restore_point_consent)
+        self.assertEqual(len(presets.apply_preset("p", allow_without_restore_point=True).done), 1)
 
     def test_unknown_tweak_ids_are_ignored(self):
         self.assertEqual([t.id for t in self.presets.get_preset_tweaks("p")], ["a", "b"])

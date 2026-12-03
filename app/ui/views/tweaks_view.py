@@ -260,7 +260,10 @@ class TweaksView(ctk.CTkFrame):
         has_actions = any(not t.is_reversible for t in targets)
         message = f"Serão aplicadas {len(targets)} otimização(ões)."
         if has_reversible:
-            message += " Um ponto de restauração do Windows será criado antes e cada ajuste poderá ser revertido."
+            message += (
+                " Antes, o app cria um ponto de restauração do Windows; se não conseguir, você decide se "
+                "continua. Cada ajuste poderá ser revertido."
+            )
         if has_actions:
             message += " As ações de limpeza não podem ser desfeitas."
         self._confirm_batch("Aplicar otimizações", message, targets, "Aplicar", apply=True)
@@ -279,13 +282,18 @@ class TweaksView(ctk.CTkFrame):
         ConfirmDialog(self, title, message, items, confirm_text, lambda: self._start_batch(targets, apply))
 
     def _start_batch(self, targets: List[Tweak], apply: bool) -> None:
-        runner = self._batch.apply_batch if apply else self._batch.revert_batch
+        if apply:
+            def job(progress, cancel, allow_without_restore_point):
+                return self._batch.apply_batch(targets, progress, cancel, allow_without_restore_point)
+        else:
+            def job(progress, cancel, _allow_without_restore_point):
+                return self._batch.revert_batch(targets, progress, cancel)
         intro = (
             "Criando ponto de restauração (pode levar alguns segundos)..."
             if apply and any(t.is_reversible for t in targets) else "Iniciando..."
         )
         title = "Resultado da aplicação" if apply else "Resultado da reversão"
-        self._flow.start(lambda progress, cancel: runner(targets, progress, cancel), title, intro)
+        self._flow.start(job, title, intro)
 
     # --- Exportação -------------------------------------------------------------------------
 
