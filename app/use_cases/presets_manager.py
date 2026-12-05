@@ -43,8 +43,11 @@ class PresetsManager:
         preset_id: str,
         progress: Optional[ProgressCallback] = None,
         should_cancel: Optional[CancelCheck] = None,
+        allow_without_restore_point: bool = False,
     ) -> BatchReport:
-        return self._runner.apply_batch(self.get_preset_tweaks(preset_id), progress, should_cancel)
+        return self._runner.apply_batch(
+            self.get_preset_tweaks(preset_id), progress, should_cancel, allow_without_restore_point
+        )
 
     def revert_preset(
         self,

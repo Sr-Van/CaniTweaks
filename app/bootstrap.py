@@ -1,8 +1,12 @@
 """Raiz de composição: instancia e conecta adapters, casos de uso e configuração de log."""
 import logging
+import platform
+import sys
+import threading
 from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
 
+from app import __version__
 from app.adapters.app_paths import data_directory
 from app.adapters.catalog import CatalogContext, build_catalog
 from app.adapters.catalog_tweak_adapter import CatalogTweakAdapter
@@ -14,6 +18,7 @@ from app.adapters.restore_adapter import SystemRestoreAdapter
 from app.adapters.services_adapter import WindowsServiceAdapter
 from app.adapters.state_backup import JsonStateBackup
 from app.adapters.windows_system_adapter import WindowsSystemAdapter
+from app.domain.entities import SystemInfo
 from app.domain.presets import DEFAULT_PRESETS
 from app.use_cases.batch_runner import BatchRunner
 from app.use_cases.presets_manager import PresetsManager
@@ -45,6 +50,42 @@ def configure_logging() -> None:
     )
     handler.setFormatter(logging.Formatter(_LOG_FORMAT))
     logging.basicConfig(level=logging.INFO, handlers=[handler])
+
+
+def install_exception_hooks() -> None:
+    """Garante que exceções não tratadas (thread principal ou de trabalho) cheguem ao log.
+
+    Sem isso, num executável sem console elas iriam para um stderr invisível. Erros em callbacks
+    do Tk são tratados à parte em AppWindow.report_callback_exception.
+    """
+    logger = logging.getLogger("app.crash")
+    previous_hook = sys.excepthook
+
+    def log_uncaught(exc_type, exc_value, exc_traceback) -> None:
+        if issubclass(exc_type, KeyboardInterrupt):
+            previous_hook(exc_type, exc_value, exc_traceback)
+            return
+        logger.critical("Exceção não tratada", exc_info=(exc_type, exc_value, exc_traceback))
+
+    def log_uncaught_in_thread(args: threading.ExceptHookArgs) -> None:
+        if args.exc_type is SystemExit:
+            return
+        thread_name = args.thread.name if args.thread else "?"
+        logger.critical(
+            "Exceção não tratada na thread %s", thread_name,
+            exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+        )
+
+    sys.excepthook = log_uncaught
+    threading.excepthook = log_uncaught_in_thread
+
+
+def log_startup(info: SystemInfo) -> None:
+    """Primeira linha de cada sessão no log: versão, Windows e privilégios."""
+    logging.getLogger("app").info(
+        "CaniTweaks v%s iniciado | %s | administrador: %s | Python %s",
+        __version__, info.windows_label, "sim" if info.is_admin else "não", platform.python_version(),
+    )
 
 
 def build_application() -> Application:

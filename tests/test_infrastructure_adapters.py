@@ -1,12 +1,14 @@
 """Testes dos adapters de infraestrutura (disco, backup, powercfg, serviços, restauração, registro)."""
+import _winapi
 import json
 import os
 import tempfile
 import unittest
 import winreg
+from unittest import mock
 from pathlib import Path
 
-from app.adapters.disk_clean_adapter import DiskCleanAdapter
+from app.adapters.disk_clean_adapter import DEFAULT_ALLOWED_LEAVES, DiskCleanAdapter
 from app.adapters.errors import SystemOperationError
 from app.adapters.powercfg_adapter import PowerCfgAdapter
 from app.adapters.registry_adapter import WindowsRegistryAdapter
@@ -14,14 +16,17 @@ from app.adapters.restore_adapter import SystemRestoreAdapter
 from app.adapters.services_adapter import WindowsServiceAdapter
 from app.adapters.state_backup import JsonStateBackup
 from app.domain.formatting import format_bytes
-from tests.fakes import FakeRegistry, FakeRunner
+from tests.fakes import FakeRegistry, FakeRunner, make_context
+
+LINE_END = chr(13) + chr(10)  # Quebra de linha do Windows na saida do PowerShell.
 
 
 class TestDiskCleanAdapter(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.root = Path(self._tmp.name) / "cache"
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "Temp"  # Nome final na allowlist de pastas de cache.
         (self.root / "sub" / "deep").mkdir(parents=True)
         (self.root / "a.bin").write_bytes(b"x" * 100)
         (self.root / "sub" / "b.bin").write_bytes(b"y" * 50)
@@ -55,6 +60,72 @@ class TestDiskCleanAdapter(unittest.TestCase):
     def test_missing_directory_is_ignored(self):
         summary = DiskCleanAdapter().clean([str(self.root / "nao_existe")])
         self.assertEqual(summary.freed_bytes, 0)
+
+    def test_refuses_folder_that_is_not_a_known_cache(self):
+        downloads = self.base / "home" / "Downloads"
+        downloads.mkdir(parents=True)
+        precious = downloads / "foto.jpg"
+        precious.write_bytes(b"importante")
+
+        summary = DiskCleanAdapter().clean([str(downloads), str(self.base / "home")])
+
+        self.assertEqual(summary.freed_bytes, 0)
+        self.assertTrue(precious.exists())
+
+    def test_misconfigured_temp_variable_does_not_wipe_user_folders(self):
+        profile = self.base / "Fulano"
+        (profile / "Documents").mkdir(parents=True)
+        (profile / "Documents" / "tese.docx").write_bytes(b"x")
+        with mock.patch.dict(os.environ, {"TEMP": str(profile)}):
+            DiskCleanAdapter().clean(["%TEMP%"])
+        self.assertTrue((profile / "Documents" / "tese.docx").exists())
+
+    def test_refuses_target_that_contains_a_protected_folder(self):
+        documents = self.root / "Documents"
+        documents.mkdir()
+        (documents / "tese.docx").write_bytes(b"x")
+
+        summary = DiskCleanAdapter(protected_paths=[documents]).clean([str(self.root)])
+
+        self.assertEqual(summary.freed_bytes, 0)
+        self.assertTrue((documents / "tese.docx").exists())
+
+    def test_refuses_protected_folder_itself(self):
+        summary = DiskCleanAdapter(protected_paths=[self.root]).clean([str(self.root)])
+        self.assertEqual(summary.freed_bytes, 0)
+        self.assertTrue((self.root / "a.bin").exists())
+
+    @unittest.skipUnless(hasattr(_winapi, "CreateJunction"), "exige junções do Windows")
+    def test_refuses_root_that_is_a_junction(self):
+        real = self.base / "dados"
+        real.mkdir()
+        (real / "importante.txt").write_bytes(b"x")
+        junction = self.base / "outro" / "Temp"
+        junction.parent.mkdir()
+        _winapi.CreateJunction(str(real), str(junction))
+        self.addCleanup(os.rmdir, junction)
+
+        summary = DiskCleanAdapter().clean([str(junction)])
+
+        self.assertEqual(summary.freed_bytes, 0)
+        self.assertTrue((real / "importante.txt").exists())
+
+    def test_real_catalog_targets_pass_the_safety_checks(self):
+        """Garante que as barreiras não bloqueiam as pastas reais do catálogo nesta máquina."""
+        from app.adapters.catalog import build_catalog
+        from app.adapters.operations.cleanup_action import CleanDirectoriesAction
+
+        cleaner = DiskCleanAdapter()
+        for entry in build_catalog(make_context()):
+            if not isinstance(entry.action, CleanDirectoriesAction):
+                continue
+            for raw in entry.action.directories:
+                literal_leaf = raw.rsplit("\\", 1)[-1]
+                if "%" not in literal_leaf:
+                    self.assertIn(literal_leaf.casefold(), DEFAULT_ALLOWED_LEAVES, raw)
+                path = Path(os.path.expandvars(raw))
+                if path.is_dir():
+                    self.assertTrue(cleaner.is_safe_target(path), raw)
 
 
 class TestJsonStateBackup(unittest.TestCase):
@@ -137,10 +208,24 @@ class TestWindowsServiceAdapter(unittest.TestCase):
 
 class TestSystemRestoreAdapter(unittest.TestCase):
     def test_description_is_escaped_for_powershell(self):
-        runner = FakeRunner()
+        runner = FakeRunner(stdout="RESTORE_POINT:CREATED" + LINE_END)
         result = SystemRestoreAdapter(runner).create_restore_point("It's a test")
         self.assertTrue(result.ok)
         self.assertIn("'It''s a test'", runner.commands[0][-1])
+
+    def test_exit_code_zero_without_new_point_is_not_success(self):
+        """Checkpoint-Computer retorna 0 mesmo quando o limite de 24h impede o ponto novo."""
+        runner = FakeRunner(stdout="AVISO: ..." + LINE_END + "RESTORE_POINT:EXISTING:01/12/2026 10:30" + LINE_END)
+        result = SystemRestoreAdapter(runner).create_restore_point("x")
+        self.assertFalse(result.ok)
+        self.assertIn("24 horas", result.error)
+        self.assertIn("01/12/2026 10:30", result.error)
+
+    def test_no_restore_point_at_all_is_failure(self):
+        for stdout in ("RESTORE_POINT:NOT_CREATED", ""):
+            result = SystemRestoreAdapter(FakeRunner(stdout=stdout)).create_restore_point("x")
+            self.assertFalse(result.ok, stdout)
+            self.assertIn("Proteção do Sistema", result.error)
 
     def test_failure_is_returned_as_result(self):
         result = SystemRestoreAdapter(FakeRunner(returncode=1, stderr="sem proteção")).create_restore_point("x")

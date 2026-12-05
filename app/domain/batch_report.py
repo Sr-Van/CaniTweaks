@@ -23,6 +23,9 @@ class BatchReport:
     outcomes: List[TweakOutcome] = field(default_factory=list)
     cancelled: bool = False
     restore_point: Optional[Result] = None
+    # True quando o lote parou antes de começar porque o ponto de restauração não foi criado:
+    # a interface deve perguntar ao usuário se ele quer continuar sem essa rede de segurança.
+    needs_restore_point_consent: bool = False
 
     def _of_kind(self, kind: OutcomeKind) -> List[TweakOutcome]:
         return [o for o in self.outcomes if o.kind == kind]

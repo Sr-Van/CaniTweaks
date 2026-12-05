@@ -11,7 +11,12 @@ class CleanDirectoriesAction(ActionOperation):
 
     def __init__(self, cleaner: DiskCleanAdapter, directories: Sequence[str]):
         self._cleaner = cleaner
-        self._directories = directories
+        self._directories = tuple(directories)
+
+    @property
+    def directories(self) -> Sequence[str]:
+        """Diretórios declarados no catálogo (antes da expansão de variáveis)."""
+        return self._directories
 
     def run(self) -> str:
         summary = self._cleaner.clean(self._directories)
